@@ -28,7 +28,7 @@ export const HINT_HTML = `<b>Meta Quest controllers</b><br>
 const Y = new THREE.Vector3(0, 1, 0);
 const _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3(), _v3 = new THREE.Vector3();
 const _q1 = new THREE.Quaternion();
-const _m = new THREE.Matrix4();
+const DUMMY = new THREE.Object3D();   // stands in when there is nothing to move yet
 
 function panel(w, h, px = 512) {
   const cv = document.createElement("canvas");
@@ -62,7 +62,7 @@ export function createXRNav(o) {
   const hideInAR = o.hideInAR || [];
   const grabbables = o.grabbables || (() => []);
   const arPlacement = o.arPlacement !== false;      // false = the page places things itself (onSelect)
-  const arTarget = () => (o.arTarget && o.arTarget()) || world;   // what the AR sticks and +/- move
+  const arTarget = () => (o.arTarget ? o.arTarget() : world) || DUMMY;   // what the AR sticks and +/- move
   let scaleIndex = 0;
 
   // ---------- rig (player) ----------
