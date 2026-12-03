@@ -2,8 +2,8 @@
 // Students: every visual rule (soil colour, plant stress, rain, irrigation) is in updateTwin().
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
-import { VRButton } from "three/addons/webxr/VRButton.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { createXRNav, addControlsHint } from "./xrnav.js";
 
 const cfg = window.SMARTFARM;
 const params = new URLSearchParams(location.search);
@@ -16,7 +16,6 @@ renderer.setSize(innerWidth, innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.xr.enabled = true;
 $("#scene").appendChild(renderer.domElement);
-document.body.appendChild(VRButton.createButton(renderer));
 
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.1, 500);
@@ -28,12 +27,12 @@ controls.minDistance = 4;
 controls.maxDistance = 60;
 controls.enableDamping = true;
 
-// In VR the player stands at the edge of the plot.
+// The player (camera) sits on a rig that the VR controls move; in VR it starts at the edge of the plot.
 const rig = new THREE.Group();
 rig.add(camera);
 scene.add(rig);
-renderer.xr.addEventListener("sessionstart", () => { rig.position.set(0, 0, 9); camera.position.set(0, 0, 0); });
-renderer.xr.addEventListener("sessionend", () => { rig.position.set(0, 0, 0); camera.position.set(14, 10, 16); });
+// Everything on the farm goes into "world", so AR can place it on a table and the controllers can grab and scale it.
+const world = new THREE.Group();
 
 // ---------- lights and sky ----------
 const hemi = new THREE.HemisphereLight(0xdfefff, 0x5b4a2e, 0.9);
@@ -250,8 +249,8 @@ function updateTwin(r) {
   const sky = NIGHT.clone().lerp(DAY, THREE.MathUtils.clamp(elev * 1.6, 0, 1));
   if (elev > -0.1 && elev < 0.25) sky.lerp(DUSK, 0.35);
   if (r.rainfall > 0) sky.lerp(new THREE.Color(0x78909c), 0.6);
-  scene.background.copy(sky);
-  scene.fog.color.copy(sky);
+  if (scene.background) scene.background.copy(sky);   // no sky in AR passthrough
+  if (scene.fog) scene.fog.color.copy(sky);
 
   rain.visible = r.rainfall > 0;
   rain.geometry.setDrawRange(0, Math.min(RAIN_N, Math.round(200 + r.rainfall * 250)));
@@ -333,6 +332,7 @@ connect();
 const raycaster = new THREE.Raycaster();
 const pointer = new THREE.Vector2();
 let lastModel = null;
+const userModels = [];
 renderer.domElement.addEventListener("pointerup", (e) => {
   if (e.button !== 0) return;
   pointer.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
@@ -362,8 +362,9 @@ function addModel(file) {
     const b2 = new THREE.Box3().setFromObject(obj);
     obj.position.set(PLOT_W / 2 + 4, -b2.min.y, 0);
     obj.traverse((o) => { if (o.isMesh) o.castShadow = true; });
-    scene.add(obj);
+    world.add(obj);
     lastModel = obj;
+    userModels.push(obj);
     const li = document.createElement("li");
     li.textContent = file.name;
     $("#models").appendChild(li);
@@ -380,10 +381,38 @@ addEventListener("drop", (e) => {
 });
 $("#modelFile").addEventListener("change", (e) => [...e.target.files].forEach(addModel));
 
+// ---------- VR and AR (Meta Quest controllers, Android AR) ----------
+// Move every farm object into "world" (the rig with the camera stays outside).
+for (const o of [...scene.children]) if (o !== rig) world.add(o);
+scene.add(world);
+const nav = createXRNav({
+  renderer, scene, camera, world,
+  vrStart: { x: 0, z: 9 },
+  hideInAR: [grass, sunBall],
+  scales: [
+    { label: "Full size 1:1", s: 1 },
+    { label: "Tabletop 1:25", s: 0.04 },
+    { label: "Miniature 1:60", s: 1 / 60 },
+  ],
+  grabbables: () => userModels,
+  overlay: $("#xrOverlay"),
+  onModeChange: (mode) => { $("#xrOverlay").style.display = mode === "ar" ? "block" : "none"; },
+  onMessage: (t) => { $("#xrMsg").textContent = t; },
+});
+$("#xrVR").addEventListener("click", () => nav.enter("immersive-vr"));
+$("#xrAR").addEventListener("click", () => nav.enter("immersive-ar"));
+addControlsHint($("#xrHint"));
+(async () => {
+  $("#xrVR").disabled = !(await nav.supported("immersive-vr"));
+  $("#xrAR").disabled = !(await nav.supported("immersive-ar"));
+  if (!navigator.xr || !isSecureContext) $("#xrMsg").textContent = "VR/AR needs HTTPS and a WebXR browser (Meta Quest Browser, Chrome on Android).";
+})();
+
 // ---------- animation loop ----------
 const clock = new THREE.Clock();
-renderer.setAnimationLoop(() => {
+renderer.setAnimationLoop((time, frame) => {
   const dt = Math.min(clock.getDelta(), 0.05);
+  nav.update(dt, frame);
   if (rain.visible) {
     const p = rain.geometry.attributes.position;
     for (let i = 0; i < RAIN_N; i++) {
@@ -400,7 +429,7 @@ renderer.setAnimationLoop(() => {
     });
     dripGeo.attributes.position.needsUpdate = true;
   }
-  controls.update();
+  if (!renderer.xr.isPresenting) controls.update();
   renderer.render(scene, camera);
 });
 
@@ -410,4 +439,4 @@ addEventListener("resize", () => {
   renderer.setSize(innerWidth, innerHeight);
 });
 
-window.__twin = { updateTwin, scene };   // handy for debugging in the browser console
+window.__twin = { updateTwin, scene, world, nav, renderer, camera };   // handy for debugging in the browser console

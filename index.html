@@ -47,9 +47,13 @@
         Click the ground to move the last model there.</p>
       <ul id="models" class="hint"></ul>
     </details>
+    <div class="row"><button id="xrVR">🥽 Enter VR</button><button id="xrAR">📱 Enter AR</button></div>
+    <p class="hint" id="xrMsg"></p>
+    <div id="xrHint"></div>
     <p class="hint" id="pick">Tip: click a sensor post to inspect it. Drag to orbit, scroll to zoom.</p>
   </aside>
 
+  <div id="xrOverlay" style="display:none;position:fixed;left:0;right:0;bottom:16px;text-align:center"></div>
   <div id="drop" class="drop">Drop your .glb model to place it on the farm</div>
 
   <script src="vendor/mqtt.min.js"></script>
