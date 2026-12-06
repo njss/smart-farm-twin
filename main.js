@@ -14,14 +14,15 @@ const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.setSize(innerWidth, innerHeight);
 renderer.shadowMap.enabled = true;
+renderer.shadowMap.type=THREE.PCFSoftShadowMap;
 renderer.xr.enabled = true;
 $("#scene").appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.1, 500);
-camera.position.set(14, 10, 16);
+camera.position.set(15, 13, 23);
 const controls = new OrbitControls(camera, renderer.domElement);
-controls.target.set(0, 0.5, 0);
+controls.target.set(-3, 0.8, 0);
 controls.maxPolarAngle = Math.PI * 0.48;
 controls.minDistance = 4;
 controls.maxDistance = 60;
@@ -50,6 +51,70 @@ scene.fog = new THREE.Fog(scene.background, 60, 160);
 
 // ---------- ground, plot, crops ----------
 const mat = (color, extra = {}) => new THREE.MeshStandardMaterial({ color, roughness: 0.9, ...extra });
+// Realistic low-poly agricultural assets; all dimensions in metres.
+function detail(parent, geo, material, x=0,y=0,z=0) {
+  const mesh = new THREE.Mesh(geo,material); mesh.position.set(x,y,z);
+  mesh.castShadow=true; mesh.receiveShadow=true; parent.add(mesh); return mesh;
+}
+function boxDetail(parent,w,h,d,m,x,y,z) { return detail(parent,new THREE.BoxGeometry(w,h,d),m,x,y,z); }
+function pipeBetween(parent,a,b,r,m) {
+  const start=new THREE.Vector3(...a), end=new THREE.Vector3(...b), delta=end.clone().sub(start);
+  const p=detail(parent,new THREE.CylinderGeometry(r,r,delta.length(),10),m);
+  p.position.copy(start.clone().add(end).multiplyScalar(.5));
+  p.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0),delta.normalize()); return p;
+}
+function makeRainTank() {
+  const g=new THREE.Group(), green=mat(0x267d35,{roughness:.48}), dark=mat(0x155628), lid=mat(0x244b2c);
+  const profile=[[0,0],[.85,0],[.99,.09],[1,.18],[1,1.76],[.97,1.85],[.78,1.94],[.26,1.98],[0,1.98]].map(p=>new THREE.Vector2(...p));
+  detail(g,new THREE.LatheGeometry(profile,40),green);
+  for(let i=0;i<6;i++) {const ring=detail(g,new THREE.TorusGeometry(.992,.031,6,40),green,0,.24+i*.27,0);ring.rotation.x=Math.PI/2;}
+  detail(g,new THREE.CylinderGeometry(.28,.28,.07,24),lid,0,1.995,0);
+  detail(g,new THREE.CylinderGeometry(.99,1.02,.08,40),dark,0,.06,0);
+  const brass=mat(0x9c936c,{metalness:.65,roughness:.32}), red=mat(0xb72d24);
+  pipeBetween(g,[0,.25,.96],[0,.25,1.18],.055,brass);
+  pipeBetween(g,[0,.25,1.18],[0,.12,1.18],.05,brass);
+  boxDetail(g,.19,.035,.06,red,0,.33,1.12);
+  return g;
+}
+function makeFarmhouse() {
+  const g=new THREE.Group(), plaster=mat(0xd8bc90), base=mat(0x866047), wood=mat(0x694129), glass=mat(0x568b9b,{roughness:.28}), zinc=mat(0x9a9fa0,{metalness:.5,roughness:.65}), gutter=mat(0xd0d5d1);
+  boxDetail(g,4,.22,3.8,base,0,.11,0);
+  boxDetail(g,3.8,2.4,3.6,plaster,0,1.42,0);
+  boxDetail(g,3.86,.34,3.66,base,0,.39,0);
+  boxDetail(g,.88,1.95,.07,wood,-.85,1.19,1.84);
+  boxDetail(g,.12,.045,.08,zinc,-.53,1.17,1.89);
+  boxDetail(g,1.15,.12,.6,base,-.85,.06,2.05);
+  function windowAt(x,z,rot) {
+    const w=new THREE.Group(); w.position.set(x,1.6,z);w.rotation.y=rot;g.add(w);
+    boxDetail(w,.96,.93,.1,wood,0,0,0);boxDetail(w,.78,.75,.115,glass,0,0,.015);
+    boxDetail(w,.045,.76,.14,wood,0,0,.025);boxDetail(w,.78,.045,.14,wood,0,0,.025);
+    boxDetail(w,1.08,.08,.23,wood,0,-.48,.06);
+  }
+  windowAt(.92,1.84,0);windowAt(1.94,0,Math.PI/2);
+  // Hip-free gable roof, with triangular end infill and corrugated metal panels.
+  const sh=new THREE.Shape(); sh.moveTo(-1.9,0);sh.lineTo(1.9,0);sh.lineTo(0,.95);sh.closePath();
+  const ends=detail(g,new THREE.ExtrudeGeometry(sh,{depth:3.6,bevelEnabled:false}),plaster,0,2.62,-1.8);
+  const slope=Math.atan(.95/1.9), roofLen=2.35;
+  for(const sign of [-1,1]) {
+    const roof=new THREE.Group();roof.position.set(sign*1.04,3.1,0);roof.rotation.z=-sign*slope;g.add(roof);
+    boxDetail(roof,roofLen,.09,4.12,zinc,0,0,0);
+    for(let i=0;i<25;i++)boxDetail(roof,roofLen,.045,.035,zinc,0,.065,-2.02+i*.168);
+  }
+  boxDetail(g,.16,.13,4.2,zinc,0,3.63,0);
+  // Gutter on the tank-facing (positive x) eave.
+  boxDetail(g,.16,.09,4.2,gutter,2.15,2.58,0);
+  boxDetail(g,.035,.11,4.2,gutter,2.23,2.62,0);
+  return g;
+}
+function maizeLeafGeometry() {
+  // A tapered, curved blade with central fold rather than a cone.
+  const v=[],idx=[]; const n=8;
+  for(let j=0;j<=n;j++){const t=j/n,w=.105*Math.sin(Math.PI*t)+.002,y=(t-.5)*.8,z=.13*Math.sin(Math.PI*t)-.19*t*t;
+    v.push(-w,y,z,0,y,z+.035*Math.sin(Math.PI*t),w,y,z);}
+  for(let j=0;j<n;j++){const a=j*3;idx.push(a,a+3,a+1,a+1,a+3,a+4,a+1,a+4,a+2,a+2,a+4,a+5);}
+  const geo=new THREE.BufferGeometry();geo.setAttribute("position",new THREE.Float32BufferAttribute(v,3));geo.setIndex(idx);geo.computeVertexNormals();return geo;
+}
+
 const grass = new THREE.Mesh(new THREE.CircleGeometry(120, 48), mat(0x6a9c3a));
 grass.rotation.x = -Math.PI / 2;
 grass.receiveShadow = true;
@@ -66,20 +131,22 @@ scene.add(plot);
 const SOIL_DRY = new THREE.Color(0xd2b48c), SOIL_WET = new THREE.Color(0x3e2723);
 
 const plants = [];
-const leafMat = mat(0x43a047);
+const leafMat = mat(0x43a047,{side:THREE.DoubleSide});
+const maizeBlade=maizeLeafGeometry();
+const tasselMat=mat(0xd0b06a), cobMat=mat(0xd7b852);
 const stemMat = mat(0x558b2f);
 const ROWS = 5, PER_ROW = 11;
 for (let r = 0; r < ROWS; r++) {
   for (let i = 0; i < PER_ROW; i++) {
     const p = new THREE.Group();
     const h = 0.9 + Math.random() * 0.4;
-    const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.06, h, 6), stemMat);
+    const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.043, h, 7), stemMat);
     stem.position.y = h / 2;
     stem.castShadow = true;
     p.add(stem);
     const leaves = [];
     for (let k = 0; k < 4; k++) {
-      const leaf = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.7, 5), leafMat);
+      const leaf = new THREE.Mesh(maizeBlade, leafMat);
       const pivot = new THREE.Group();
       pivot.position.y = 0.25 + k * h / 5;
       pivot.rotation.y = k * 1.7 + Math.random();
@@ -91,6 +158,8 @@ for (let r = 0; r < ROWS; r++) {
       leaves.push(leaf);
     }
     p.position.set(-PLOT_W / 2 + 0.8 + i * ((PLOT_W - 1.6) / (PER_ROW - 1)), 0.3, -PLOT_D / 2 + 1 + r * ((PLOT_D - 2) / (ROWS - 1)));
+    const tassel=detail(p,new THREE.ConeGeometry(.055,.18,5),tasselMat,0,h+.075,0);
+    const cob=detail(p,new THREE.CapsuleGeometry(.065,.16,3,7),cobMat,.08,h*.61,0);cob.rotation.z=-.35;
     p.userData.leaves = leaves;
     scene.add(p);
     plants.push(p);
@@ -98,11 +167,17 @@ for (let r = 0; r < ROWS; r++) {
 }
 
 // ---------- irrigation: tank, pump, pipes and drips ----------
-const tank = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.1, 2.4, 24), mat(0x1565c0, { roughness: 0.5 }));
-tank.position.set(-PLOT_W / 2 - 2.5, 1.5, -PLOT_D / 2 + 1);
-tank.castShadow = true;
-const stand = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.3, 2.4), mat(0x795548));
-stand.position.set(tank.position.x, 0.15, tank.position.z);
+const tank = makeRainTank();
+tank.position.set(-PLOT_W / 2 - 2.5,.18,-PLOT_D / 2 + 1);
+const stand = new THREE.Mesh(new THREE.CylinderGeometry(1.18,1.23,.18,32),mat(0xa59b8c));
+stand.position.set(tank.position.x,.09,tank.position.z);stand.receiveShadow=true;stand.castShadow=true;
+const farmhouse=makeFarmhouse();farmhouse.position.set(tank.position.x-3.85,0,tank.position.z);
+const rainPipe=mat(0xcfd4d0,{roughness:.6});
+pipeBetween(farmhouse,[2.15,2.6,0],[2.28,2.6,0],.065,rainPipe);
+pipeBetween(farmhouse,[2.28,2.6,0],[2.28,2.31,0],.065,rainPipe);
+pipeBetween(farmhouse,[2.28,2.31,0],[3.85,2.24,0],.065,rainPipe);
+pipeBetween(farmhouse,[3.85,2.24,0],[3.85,2.17,0],.065,rainPipe);
+scene.add(farmhouse);
 const pumpBox = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.5, 0.5), mat(0x9e9e9e, { metalness: 0.4 }));
 pumpBox.position.set(-PLOT_W / 2 - 1.1, 0.25, -PLOT_D / 2 + 1);
 pumpBox.name = "sensor:pump";
@@ -110,6 +185,11 @@ const pumpLight = new THREE.Mesh(new THREE.SphereGeometry(0.08), new THREE.MeshB
 pumpLight.position.set(0, 0.32, 0);
 pumpBox.add(pumpLight);
 scene.add(tank, stand, pumpBox);
+const pumpMotor=detail(pumpBox,new THREE.CylinderGeometry(.17,.17,.48,16),mat(0x345f6a,{metalness:.35}),0,.18,0);pumpMotor.rotation.z=Math.PI/2;
+for(let i=0;i<5;i++){const fin=detail(pumpBox,new THREE.CylinderGeometry(.19,.19,.025,16),mat(0x345f6a),-.19+i*.09,.18,0);fin.rotation.z=Math.PI/2;}
+const fittings=mat(0x323d40,{roughness:.7});
+pipeBetween(scene,[tank.position.x,.4,tank.position.z],[pumpBox.position.x-.35,.4,tank.position.z],.045,fittings);
+pipeBetween(scene,[pumpBox.position.x+.35,.4,pumpBox.position.z],[-PLOT_W/2+.2,.35,pumpBox.position.z],.045,fittings);
 const pipeMat = mat(0x263238);
 const header = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, PLOT_D, 8), pipeMat);
 header.rotation.x = Math.PI / 2;
