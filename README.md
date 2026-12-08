@@ -14,7 +14,7 @@ A 3D digital twin of a small farm plot, built with [Three.js](https://threejs.or
 
 You can also **switch the pump** and **change the weather scenario** from the twin (commands go back to the simulator or the ESP32), open **VR or AR mode** on a WebXR headset or phone (Meta Quest 3/3S browser, Chrome on Android: in AR the farm is placed on a real floor or table at full size, tabletop 1:25 or miniature 1:60, and the Quest controllers walk, teleport, turn, grab and pinch-scale the farm; see `xrnav.js`), and **drop your own `.glb` 3D models** (for example from the Beestoon 3D generator) onto the farm.
 
-If no sensor data arrives within 15 seconds, the twin switches to built-in **demo data**, so it can always be shown, even offline. Force it with `?demo=1`.
+If no simulator or sensor kit is publishing for the farm, one open browser (twin or chatbot) becomes the **shared demo simulator** after a few seconds (`farmsim.js`): it publishes the readings to the broker, so the twin, the chatbot and every other device show the same farm, and pump/scenario buttons work from any app. A real simulator or kit always takes priority. `?demo=1` keeps demo data inside this browser only, for use without internet.
 
 ## Run locally
 

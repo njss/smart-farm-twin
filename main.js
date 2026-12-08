@@ -345,10 +345,21 @@ function updateTwin(r) {
 }
 
 // ---------- MQTT ----------
+// Live data comes from simulator.py or an ESP32 kit. If neither is running, the shared browser
+// simulator (farmsim.js) takes over and publishes to the broker, so the chatbot and every other
+// device show the same farm. ?demo=1 keeps the data inside this browser only (no internet needed).
 const farmInput = $("#farm");
 farmInput.value = params.get("farm") || cfg.defaultFarm;
 const topic = (s) => `${cfg.root}/${farmInput.value.trim() || cfg.defaultFarm}/${s}`;
-let client = null, lastMsg = 0, demo = params.get("demo") === "1", demoState = { m: 30, pump: false, scenario: "normal", t0: Date.now() };
+const offline = params.get("demo") === "1";
+let client = null;
+const STATUS = {
+  live: [true, "live"],
+  shared: [true, "live (shared demo farm, no simulator running)"],
+  host: [true, "live (this browser is simulating the farm for everyone)"],
+  local: [true, "demo data (offline, this browser only)"],
+};
+const sim = new FarmSim({ app: "twin", onStatus: (st) => setConn(...STATUS[st]) });
 
 function setConn(on, text) { $("#conn").className = "dot " + (on ? "on" : "off"); $("#connText").textContent = text; }
 function updateChatLink() {
@@ -357,55 +368,33 @@ function updateChatLink() {
 
 function connect() {
   if (client) client.end(true);
+  client = null;
   updateChatLink();
-  if (demo) return setConn(true, "demo data (offline)");
+  if (offline) return sim.local(updateTwin);
   setConn(false, "connecting…");
   client = mqtt.connect(cfg.brokerUrl, { clientId: "twin-" + Math.random().toString(16).slice(2, 10), reconnectPeriod: 4000, connectTimeout: 8000 });
-  client.on("connect", () => { setConn(true, "live"); client.subscribe([topic("telemetry"), topic("status")]); });
-  client.on("close", () => setConn(false, "offline"));
-  client.on("message", (t, buf) => {
-    if (t.endsWith("/status")) { if (buf.toString() === "offline") setConn(false, "sensor kit offline"); return; }
-    try { lastMsg = Date.now(); demo = false; updateTwin(JSON.parse(buf.toString())); setConn(true, "live"); } catch { /* ignore bad payloads */ }
+  const c = client;
+  c.on("connect", () => { if (!sim.hosting) setConn(true, "connected, waiting for farm data…"); });
+  c.on("close", () => { if (!sim.hosting) setConn(false, "offline"); });
+  c.on("message", (t, buf, packet) => {
+    if (t.endsWith("/status")) { if (buf.toString() === "offline" && !packet.retain) setConn(false, "sensor kit offline"); return; }
+    if (sim.handle(t, buf, packet)) { try { updateTwin(JSON.parse(buf.toString())); } catch { /* ignore bad payloads */ } }
   });
+  c.subscribe(topic("status"));
+  sim.attach(c, topic, updateTwin);
 }
 
-// Offline fallback so the twin can still be shown with no internet or no simulator.
-// It understands the same scenarios as simulator.py, so the buttons also work in demo mode.
-const DEMO = {   // base temp, temp swing, humidity change, rain mm/h, typical soil moisture (same as simulator.py)
-  normal: [17, 10, 0, 0, 32], drought: [24, 12, -30, 0, 11], heatwave: [30, 10, -35, 0, 15], heavy_rain: [16, 4, 15, 15, 52] };
-function demoTick() {
-  const hours = ((Date.now() - demoState.t0) / 1000) / 12 + 9;   // 12 real seconds = 1 farm hour
-  const h = hours % 24, s = Math.max(0, Math.sin(Math.PI * (h - 6) / 12));
-  const [bt, sw, hum, rainMm, soil] = DEMO[demoState.scenario] || DEMO.normal;
-  const k = 0.25;   // reacts within a few seconds
-  demoState.m += demoState.pump ? 2 : (soil - demoState.m) * k;
-  demoState.m = THREE.MathUtils.clamp(demoState.m, 8, 55);
-  demoState.t = (demoState.t ?? 20) + (bt + sw * s - (demoState.t ?? 20)) * k;
-  demoState.h = (demoState.h ?? 70) + ((rainMm ? 95 : THREE.MathUtils.clamp(88 - 45 * s + hum, 12, 98)) - (demoState.h ?? 70)) * k;
-  updateTwin({ ts: new Date().toISOString(), sim_time: `${String(Math.floor(h)).padStart(2, "0")}:${String(Math.floor((h % 1) * 60)).padStart(2, "0")}`,
-    soil_moisture: +demoState.m.toFixed(1), soil_temperature: +(demoState.t - 2).toFixed(1), air_temperature: +demoState.t.toFixed(1),
-    air_humidity: +demoState.h.toFixed(1), light: Math.round((rainMm ? 20000 : 95000) * s),
-    rainfall: rainMm, pump: demoState.pump ? "on" : "off", scenario: demoState.scenario, source: "demo" });
+function send(kind, value) {
+  if (!client || !client.connected) return sim.command(kind, value);
+  client.publish(topic("cmd/" + kind), JSON.stringify(kind === "pump" ? { state: value } : { scenario: value }));
 }
-setInterval(() => {
-  if (!demo && Date.now() - lastMsg > 15000) { demo = true; setConn(true, "demo data (no simulator running for this farm)"); }
-  if (demo) demoTick();
-}, 1000);
-
-$("#pumpBtn").addEventListener("click", () => {
-  const next = reading?.pump === "on" ? "off" : "on";
-  if (demo) { demoState.pump = next === "on"; return demoTick(); }
-  client?.publish(topic("cmd/pump"), JSON.stringify({ state: next }));
-});
+$("#pumpBtn").addEventListener("click", () => send("pump", reading?.pump === "on" ? "off" : "on"));
 document.querySelectorAll("#scenarios button").forEach((b) => b.addEventListener("click", () => {
   const s = b.dataset.s;
-  if (demo) { demoState.scenario = s; demoTick(); }
-  else client?.publish(topic("cmd/scenario"), JSON.stringify({ scenario: s }));
-  $("#scenarioHint").textContent = demo
-    ? `Demo data switched to "${s}". Start simulator.py for live data.`
-    : `Sent "${s}" to the simulator for farm ${farmInput.value.trim()}. Watch the scenario row change.`;
+  send("scenario", s);
+  $("#scenarioHint").textContent = `Sent "${s}" to the farm ${farmInput.value.trim()}. The twin and the chatbot both update.`;
 }));
-farmInput.addEventListener("change", () => { demo = false; reading = null; lastMsg = 0; connect(); });
+farmInput.addEventListener("change", () => { reading = null; connect(); });
 connect();
 
 // ---------- picking: inspect sensors, place models ----------
